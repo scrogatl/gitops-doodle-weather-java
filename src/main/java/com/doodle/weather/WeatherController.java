@@ -34,8 +34,15 @@ public class WeatherController {
     private String shard;
 
     // % of requests that also run the deliberately slow "anomaly" query.
-    @Value("${SLOW_QUERY_PCT:10}")
+    @Value("${SLOW_QUERY_PCT:100}")
     private int slowQueryPct;
+
+    // % of requests that hold a lock on forecast_requests for REPORT_LOCK_SECONDS, blocking other requests' INSERTs.
+    @Value("${REPORT_LOCK_PCT:2}")
+    private int reportLockPct;
+
+    @Value("${REPORT_LOCK_SECONDS:30}")
+    private int reportLockSeconds;
 
     public WeatherController(
             @Qualifier("forecastExecutor") Executor forecastExecutor,
@@ -58,6 +65,11 @@ public class WeatherController {
         if (random.nextInt(100) < slowQueryPct) {
             long anomalies = repository.anomalyScan(station.id());
             log.warn("[weather-java] ran slow anomaly scan for {}: {} anomalies", station.code(), anomalies);
+        }
+        if (random.nextInt(100) < reportLockPct) {
+            log.warn("[weather-java] holding report lock on forecast_requests for {}s", reportLockSeconds);
+            long locked = repository.lockRecentRequests(reportLockSeconds);
+            log.warn("[weather-java] released report lock ({} rows)", locked);
         }
 
         // Asynchronously derive the forecast across dedicated worker threads

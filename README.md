@@ -6,7 +6,7 @@ Java 21 / Spring Boot 3 implementation of the Supreme Doodle Weather service. 10
 
 - **Port**: `5100` (configurable via `SERVER_PORT` or `PORT`)
 - **Endpoints**:
-  - `GET /weatherforecast` — Reads a random station's latest observation from MySQL, logs the request to `forecast_requests`, and returns a forecast array matching the .NET schema. Needs the `weather` database (see `supreme-doodle/k8s/base/mysql/initdb.sql`), configured via `DB_HOST`/`DB_PORT`/`DB_NAME`/`DB_USER`/`DB_PASSWORD`. `SLOW_QUERY_PCT` (default 10) sets the % of requests that also run a deliberately slow query.
+  - `GET /weatherforecast` — Reads a random station's latest observation from MySQL, logs the request to `forecast_requests`, and returns a forecast array matching the .NET schema. Needs the `weather` database (see `supreme-doodle/k8s/base/mysql/initdb.sql`), configured via `DB_HOST`/`DB_PORT`/`DB_NAME`/`DB_USER`/`DB_PASSWORD`. `SLOW_QUERY_PCT` (default 100) sets the % of requests that also run a deliberately slow query. `REPORT_LOCK_PCT` (default 2) sets the % of requests that lock `forecast_requests` for `REPORT_LOCK_SECONDS` (default 30), blocking other requests' inserts.
   - `GET /health` — Health check endpoint.
   - `GET /actuator/prometheus` — Prometheus metrics scraping endpoint.
 
