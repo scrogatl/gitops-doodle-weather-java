@@ -31,6 +31,12 @@ public class WeatherRepository {
                 (rs, i) -> new Station(rs.getInt(1), rs.getString(2), rs.getString(3)));
     }
 
+    public Station stationByCode(String code) {
+        return jdbc.queryForObject(
+                "SELECT id, code, city FROM stations WHERE code = ?",
+                (rs, i) -> new Station(rs.getInt(1), rs.getString(2), rs.getString(3)), code);
+    }
+
     public Observation latestObservation(int stationId) {
         return jdbc.queryForObject(
                 "SELECT observed_at, temperature_c, summary FROM observations "

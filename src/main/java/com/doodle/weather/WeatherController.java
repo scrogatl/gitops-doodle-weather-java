@@ -4,8 +4,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -35,11 +36,11 @@ public class WeatherController {
 
     // % of requests that also run the deliberately slow "anomaly" query.
     @Value("${SLOW_QUERY_PCT:100}")
-    private int slowQueryPct;
+    private volatile int slowQueryPct;
 
     // % of requests that hold a lock on forecast_requests for REPORT_LOCK_SECONDS, blocking other requests' INSERTs.
     @Value("${REPORT_LOCK_PCT:2}")
-    private int reportLockPct;
+    private volatile int reportLockPct;
 
     @Value("${REPORT_LOCK_SECONDS:30}")
     private int reportLockSeconds;
@@ -55,16 +56,24 @@ public class WeatherController {
     }
 
     @GetMapping("/weatherforecast")
-    public List<WeatherForecast> getWeatherForecast() throws Exception {
+    public List<WeatherForecast> getWeatherForecast(
+            @RequestParam(required = false) String station,
+            @RequestParam(required = false) Boolean slow) throws Exception {
         log.info("[weather-java] request served by weather-java (thread: {})", Thread.currentThread().getName());
 
         // Database work stays on the request thread so every query lands in the web transaction.
-        WeatherRepository.Station station = repository.randomStation();
-        WeatherRepository.Observation current = repository.latestObservation(station.id());
-        WeatherRepository.HighLow highLow = repository.highLow24h(station.id(), current.observedAt());
-        if (random.nextInt(100) < slowQueryPct) {
-            long anomalies = repository.anomalyScan(station.id());
-            log.warn("[weather-java] ran slow anomaly scan for {}: {} anomalies", station.code(), anomalies);
+        // Optional ?station=KSEA picks a station; ?slow=true forces the slow anomaly query.
+        WeatherRepository.Station stn;
+        try {
+            stn = station == null ? repository.randomStation() : repository.stationByCode(station);
+        } catch (org.springframework.dao.EmptyResultDataAccessException e) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown station " + station);
+        }
+        WeatherRepository.Observation current = repository.latestObservation(stn.id());
+        WeatherRepository.HighLow highLow = repository.highLow24h(stn.id(), current.observedAt());
+        if (Boolean.TRUE.equals(slow) || random.nextInt(100) < slowQueryPct) {
+            long anomalies = repository.anomalyScan(stn.id());
+            log.warn("[weather-java] ran slow anomaly scan for {}: {} anomalies", stn.code(), anomalies);
         }
         if (random.nextInt(100) < reportLockPct) {
             log.warn("[weather-java] holding report lock on forecast_requests for {}s", reportLockSeconds);
@@ -99,13 +108,26 @@ public class WeatherController {
 
         int tempC = tempFuture.get();
         String summary = summaryFuture.get();
-        repository.recordRequest(shard, station.id(), tempC, summary);
+        repository.recordRequest(shard, stn.id(), tempC, summary);
 
-        log.info("[weather-java] {} {} {}C {}", station.code(), station.city(), tempC, summary);
+        log.info("[weather-java] {} {} {}C {}", stn.code(), stn.city(), tempC, summary);
         return List.of(new WeatherForecast(
                 LocalDate.now().plusDays(1), tempC, summary,
-                station.code(), station.city(), current.observedAt(),
+                stn.code(), stn.city(), current.observedAt(),
                 current.temperatureC(), highLow.lowC(), highLow.highC()));
+    }
+
+    // Runtime fault-injection knobs, driven by the demo UI. Not persisted.
+    @GetMapping("/admin/config")
+    public Map<String, Integer> getConfig() {
+        return Map.of("SLOW_QUERY_PCT", slowQueryPct, "REPORT_LOCK_PCT", reportLockPct);
+    }
+
+    @PostMapping("/admin/config")
+    public Map<String, Integer> setConfig(@RequestBody Map<String, Integer> body) {
+        if (body.containsKey("SLOW_QUERY_PCT")) slowQueryPct = body.get("SLOW_QUERY_PCT");
+        if (body.containsKey("REPORT_LOCK_PCT")) reportLockPct = body.get("REPORT_LOCK_PCT");
+        return getConfig();
     }
 
     @GetMapping("/threads")
