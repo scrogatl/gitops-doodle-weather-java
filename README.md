@@ -6,7 +6,7 @@ Java 21 / Spring Boot 3 implementation of the Supreme Doodle Weather service. 10
 
 - **Port**: `5100` (configurable via `SERVER_PORT` or `PORT`)
 - **Endpoints**:
-  - `GET /weatherforecast` — Returns randomized weather forecast array matching the .NET schema.
+  - `GET /weatherforecast` — Reads a random station's latest observation from MySQL, logs the request to `forecast_requests`, and returns a forecast array matching the .NET schema. Needs the `weather` database (see `supreme-doodle/k8s/base/mysql/initdb.sql`), configured via `DB_HOST`/`DB_PORT`/`DB_NAME`/`DB_USER`/`DB_PASSWORD`. `SLOW_QUERY_PCT` (default 10) sets the % of requests that also run a deliberately slow query.
   - `GET /health` — Health check endpoint.
   - `GET /actuator/prometheus` — Prometheus metrics scraping endpoint.
 
@@ -19,7 +19,7 @@ docker build -t gitops-doodle-weather-java .
 
 ### 2. Run Locally
 ```bash
-docker run -p 5100:5100 -e SHARD=local gitops-doodle-weather-java
+docker run -p 5100:5100 -e SHARD=local -e DB_HOST=host.docker.internal gitops-doodle-weather-java
 ```
 
 ### 3. Run with OpenTelemetry Auto-Instrumentation

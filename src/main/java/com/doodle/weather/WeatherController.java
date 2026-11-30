@@ -28,13 +28,21 @@ public class WeatherController {
     private final Executor forecastExecutor;
     private final Executor radarExecutor;
 
+    private final WeatherRepository repository;
+
     @Value("${SHARD:na}")
     private String shard;
 
+    // % of requests that also run the deliberately slow "anomaly" query.
+    @Value("${SLOW_QUERY_PCT:10}")
+    private int slowQueryPct;
+
     public WeatherController(
             @Qualifier("forecastExecutor") Executor forecastExecutor,
-            @Qualifier("radarExecutor") Executor radarExecutor
+            @Qualifier("radarExecutor") Executor radarExecutor,
+            WeatherRepository repository
     ) {
+        this.repository = repository;
         this.forecastExecutor = forecastExecutor;
         this.radarExecutor = radarExecutor;
     }
@@ -43,18 +51,28 @@ public class WeatherController {
     public List<WeatherForecast> getWeatherForecast() throws Exception {
         log.info("[weather-java] request served by weather-java (thread: {})", Thread.currentThread().getName());
 
-        // Asynchronously compute weather components across dedicated worker threads
+        // Database work stays on the request thread so every query lands in the web transaction.
+        WeatherRepository.Station station = repository.randomStation();
+        WeatherRepository.Observation current = repository.latestObservation(station.id());
+        WeatherRepository.HighLow highLow = repository.highLow24h(station.id(), current.observedAt());
+        if (random.nextInt(100) < slowQueryPct) {
+            long anomalies = repository.anomalyScan(station.id());
+            log.warn("[weather-java] ran slow anomaly scan for {}: {} anomalies", station.code(), anomalies);
+        }
+
+        // Asynchronously derive the forecast across dedicated worker threads
         CompletableFuture<Integer> tempFuture = CompletableFuture.supplyAsync(() -> {
             log.info("Computing temperature on worker thread: {}", Thread.currentThread().getName());
             try {
                 Thread.sleep(20 + random.nextInt(30)); // simulate brief computation
             } catch (InterruptedException ignored) {}
-            return random.nextInt(75) - 20; // range [-20, 55)
+            // Tomorrow's "forecast" is today's reading with a bit of drift.
+            return current.temperatureC().intValue() + random.nextInt(7) - 3;
         }, forecastExecutor);
 
         CompletableFuture<String> summaryFuture = CompletableFuture.supplyAsync(() -> {
             log.info("Fetching summary condition on worker thread: {}", Thread.currentThread().getName());
-            return SUMMARIES[random.nextInt(SUMMARIES.length)];
+            return current.summary();
         }, forecastExecutor);
 
         CompletableFuture<Void> radarFuture = CompletableFuture.runAsync(() -> {
@@ -69,10 +87,13 @@ public class WeatherController {
 
         int tempC = tempFuture.get();
         String summary = summaryFuture.get();
-        LocalDate date = LocalDate.now().plusDays(1);
+        repository.recordRequest(shard, station.id(), tempC, summary);
 
-        WeatherForecast forecast = new WeatherForecast(date, tempC, summary);
-        return List.of(forecast);
+        log.info("[weather-java] {} {} {}C {}", station.code(), station.city(), tempC, summary);
+        return List.of(new WeatherForecast(
+                LocalDate.now().plusDays(1), tempC, summary,
+                station.code(), station.city(), current.observedAt(),
+                current.temperatureC(), highLow.lowC(), highLow.highC()));
     }
 
     @GetMapping("/threads")
